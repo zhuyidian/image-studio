@@ -1,0 +1,23 @@
+.image-stage.crop-stage{position:relative;overflow:hidden}
+.crop-image-wrap{position:relative;display:inline-block;max-width:100%;max-height:100%;line-height:0;user-select:none;touch-action:none;box-shadow:0 9px 30px #29342722}
+.crop-image-wrap>img{display:block;max-width:100%;max-height:100%;width:auto;height:auto;object-fit:contain;pointer-events:none}
+.crop-overlay{position:absolute;inset:0;pointer-events:none}
+.crop-shade{position:absolute;background:#1b241b66;pointer-events:none}
+.crop-shade.top,.crop-shade.bottom{left:0;width:100%}
+.crop-shade.left{left:0}
+.crop-shade.right{right:0}
+.crop-selection{position:absolute;box-sizing:border-box;border:1px solid #fff;box-shadow:inset 0 0 0 1px #24302055;cursor:move;pointer-events:auto;touch-action:none}
+.crop-handle{position:absolute;width:12px;height:12px;padding:0;border:2px solid #fff;border-radius:3px;background:#c76d4e;box-shadow:0 1px 5px #18201870;transform:translate(-50%,-50%);touch-action:none}
+.crop-handle[data-crop-handle="nw"],.crop-handle[data-crop-handle="se"]{cursor:nwse-resize}
+.crop-handle[data-crop-handle="ne"],.crop-handle[data-crop-handle="sw"]{cursor:nesw-resize}
+.crop-handle[data-crop-handle="n"],.crop-handle[data-crop-handle="s"]{cursor:ns-resize}
+.crop-handle[data-crop-handle="e"],.crop-handle[data-crop-handle="w"]{cursor:ew-resize}
+.crop-handle[data-crop-handle="nw"]{left:0;top:0}.crop-handle[data-crop-handle="n"]{left:50%;top:0}.crop-handle[data-crop-handle="ne"]{left:100%;top:0}
+.crop-handle[data-crop-handle="e"]{left:100%;top:50%}.crop-handle[data-crop-handle="se"]{left:100%;top:100%}.crop-handle[data-crop-handle="s"]{left:50%;top:100%}
+.crop-handle[data-crop-handle="sw"]{left:0;top:100%}.crop-handle[data-crop-handle="w"]{left:0;top:50%}
+.crop-toolbar-hint{max-width:min(260px,28vw);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#9aa590;font-size:9px}
+.crop-actions{margin:10px 0 2px}
+.crop-number-field{display:block;min-width:0;font-size:9px;color:#98a18b}
+.crop-number-field input{display:block;width:100%;height:32px;margin-top:5px;padding:6px 7px;font-size:10px;font-variant-numeric:tabular-nums}
+.crop-number-field input:focus{border-color:#dca48d;outline:none;box-shadow:0 0 0 3px #eeb79e20}
+@media(max-width:720px){.crop-toolbar-hint{display:none}}

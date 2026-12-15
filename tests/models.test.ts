@@ -13,6 +13,7 @@ import { MediaStore } from '../server/media.js';
 import { Worker } from '../server/worker.js';
 import { ProviderFailure } from '../server/provider.js';
 import type { AdminImageModel, ImageModelInput, PublicConfig } from '../shared/types.js';
+import { modelOptions, selectModelOption } from '../shared/image-options.js';
 
 function modelInput(overrides: Partial<ImageModelInput> = {}): ImageModelInput {
   return { name: '轻量创作', description: '用于测试的创作选项', tag: '快速', upstreamModel: 'private-upstream-fast', adapter: 'images-v1',
@@ -24,6 +25,60 @@ function editable(model: AdminImageModel): ImageModelInput {
   const { id: _id, revision: _revision, createdAt: _created, updatedAt: _updated, ...input } = model;
   return input;
 }
+
+test('verified parameter combinations constrain mode, resolution, quality, quantity and price together', () => {
+  const store = new Store(':memory:');
+  try {
+    const admin = store.createUser('matrix-admin@example.com', 'Admin', 'hash', 0, 'admin');
+    const catalog = new ImageCatalog(store, loadConfig({ NODE_ENV: 'test' }));
+    const model = catalog.save(modelInput({ enabled: true, verified: true,
+      modes: ['generate', 'edit'], sizes: ['1024x1024', '1536x1024', '2048x2048', '2880x2880'], qualities: ['standard', 'high'], maxImages: 2,
+      options: [
+        { mode: 'generate', size: '1024x1024', quality: 'standard', maxImages: 2, unitPrice: 13, outputSize: '1024x1024' },
+        { mode: 'generate', size: '1536x1024', quality: 'standard', maxImages: 1, unitPrice: 17 },
+        { mode: 'generate', size: '2048x2048', quality: 'high', maxImages: 1, unitPrice: 29, outputSize: '2048x2048' },
+        { mode: 'generate', size: '2880x2880', quality: 'standard', maxImages: 1, unitPrice: 29, outputSize: '2880x2880' },
+        { mode: 'edit', size: '1024x1024', quality: 'standard', maxImages: 1, unitPrice: 19 },
+      ] }), admin.id);
+    const input = { modelId: model.id, modelRevision: model.revision, mode: 'generate' as const, size: '2048x2048' as const, quality: 'high' as const, count: 1, expectedUnitPrice: 29 };
+    assert.equal(catalog.quote(input).unitPrice, 29);
+    assert.equal(catalog.quote({ ...input, size: '2880x2880', quality: 'standard' }).unitPrice, 29);
+    assert.equal(catalog.quote({ ...input, mode: 'edit', size: '1024x1024', quality: 'standard', expectedUnitPrice: 19 }).unitPrice, 19);
+    assert.equal(catalog.quote({ ...input, size: '1024x1024', quality: 'standard', count: 2, expectedUnitPrice: 13 }).unitPrice, 13);
+    for (const invalid of [{ mode: 'edit', size: '2048x2048' }, { size: '1536x1024' }, { count: 2 }, { size: '4096x4096' }, { size: '2880x2880' }, { mode: 'edit', size: '2880x2880', quality: 'standard' }, { size: '2880x2880', quality: 'standard', count: 2 }]) assert.throws(() => catalog.quote({ ...input, ...invalid } as typeof input), /不支持/);
+    assert.throws(() => catalog.quote({ ...input, expectedUnitPrice: 5 }), /价格已更新/);
+    assert.equal(modelOptions(model).length, 5);
+    assert.equal(selectModelOption(model, 'edit', '2048x2048', 'high')?.size, '1024x1024');
+    assert.equal(selectModelOption(model, 'generate', '2048x2048', 'standard')?.quality, 'high');
+    const publicModel = catalog.publicModels().find(m=>m.id===model.id)!;
+    assert.deepEqual(publicModel.options, model.options);
+    assert.throws(() => catalog.save(modelInput({ upstreamModel: 'duplicate-combinations', options: [model.options![0],model.options![0]], maxImages: 2 }), admin.id), /参数组合不能重复/);
+  } finally { store.close(); }
+});
+
+test('HTTP task quotes use exact 1254 and 4K option prices and reject untested combinations before freezing credits', async () => {
+  const store = new Store(':memory:'); const config = loadConfig({ NODE_ENV: 'test' });
+  const admin = store.createUser('options-admin@example.com', 'Admin', 'hash', 0, 'admin');
+  const user = store.createUser('options-user@example.com', 'User', 'hash', 100);
+  store.createSession(user.id, 'option-test-user');
+  const catalog = new ImageCatalog(store,config);
+  const model = catalog.save(modelInput({ upstreamModel:'4k-test-model',enabled:true,verified:true,sizes:['1024x1024','1254x1254','4096x4096'],qualities:['standard','high'],options:[
+    {mode:'generate',size:'1024x1024',quality:'standard',maxImages:1,unitPrice:13},
+    {mode:'generate',size:'1254x1254',quality:'standard',maxImages:1,unitPrice:16,outputSize:'1254x1254'},
+    {mode:'generate',size:'4096x4096',quality:'high',maxImages:1,unitPrice:82,outputSize:'4096x4096'},
+  ]}),admin.id);
+  const server=createApp(config,store,new MediaStore(store,path.join(tmpdir(),'unused-option-test'))).listen(0,'127.0.0.1');
+  await new Promise<void>(resolve=>server.once('listening',resolve));
+  const endpoint=`http://127.0.0.1:${(server.address() as {port:number}).port}/api/tasks`;
+  const input={prompt:'4K option integration test',modelId:model.id,modelRevision:model.revision,mode:'generate',size:'4096x4096',quality:'high',count:1,expectedUnitPrice:82};
+  const request=(changes:Record<string,unknown>={})=>fetch(endpoint,{method:'POST',headers:{Cookie:'studio_session=option-test-user',Origin:config.origin,'Content-Type':'application/json','Idempotency-Key':randomUUID()},body:JSON.stringify({...input,...changes})});
+  try{
+    for(const invalid of [{quality:'standard'},{count:2},{expectedUnitPrice:5},{size:'1254x1254'},{size:'1254x1254',quality:'standard',count:2,expectedUnitPrice:16},{size:'1254x1254',quality:'standard',mode:'edit',expectedUnitPrice:16}]){const response=await request(invalid);assert.ok(response.status>=400);assert.equal(store.user(user.id).credits,100);assert.equal(store.user(user.id).frozen,0);}
+    const response=await request();assert.equal(response.status,201);const body=await response.json();assert.equal(body.task.reserved,82);assert.equal(body.task.size,'4096x4096');assert.equal(store.user(user.id).credits,18);assert.equal(store.user(user.id).frozen,82);
+    const task=store.taskRow(body.task.id);assert.equal(task.unit_price,82);assert.equal(task.model,model.upstreamModel);
+    const squareResponse=await request({size:'1254x1254',quality:'standard',expectedUnitPrice:16});assert.equal(squareResponse.status,201);const square=await squareResponse.json();assert.equal(square.task.size,'1254x1254');assert.equal(square.task.reserved,16);assert.equal(store.user(user.id).credits,2);assert.equal(store.user(user.id).frozen,98);
+  }finally{await new Promise<void>(resolve=>server.close(()=>resolve()));store.close();}
+});
 test('model directory migrates once, keeps drafts private and maintains one default without resetting edited prices', () => {
   const store = new Store(':memory:'); const config = loadConfig({ NODE_ENV: 'test' });
   try {
@@ -120,6 +175,9 @@ test('real models require manual verification; unsupported capabilities, stale q
     const admin = store.createUser('admin@example.com', 'Admin', 'hash', 0, 'admin'); const catalog = new ImageCatalog(store, config);
     assert.equal(catalog.publicModels().length, 0); assert.equal(catalog.list()[0].enabled, false);
     assert.throws(() => catalog.save(modelInput({ enabled: true }), admin.id), /先完成真实模型/);
+    const chatImage = catalog.save(modelInput({ name: 'Chat图片模型', upstreamModel: 'chat-image-model', adapter: 'chat-completions-v1' }), admin.id);
+    assert.equal(chatImage.adapter, 'chat-completions-v1');
+    assert.throws(() => catalog.save(modelInput({ upstreamModel: 'chat-edit-model', adapter: 'chat-completions-v1', modes: ['edit'] }), admin.id), /Chat Completions/);
     const model = catalog.save(modelInput({ enabled: true, verified: true }), admin.id);
     const input = { modelId: model.id, mode: 'generate' as const, size: '1024x1024' as const, quality: 'standard' as const, count: 1, expectedUnitPrice: 5, modelRevision: model.revision };
     assert.equal(catalog.quote(input).model, model.upstreamModel); assert.equal(catalog.quote(input).unitPrice, 5);

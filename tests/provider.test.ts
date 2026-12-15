@@ -50,3 +50,26 @@ test('queued model snapshots control request mapping and price edits cannot chan
     await assert.rejects(provider.generate({ ...task, model_config_json: JSON.stringify({ adapter: 'unsupported' }) }), (error: unknown) => error instanceof ProviderFailure && !error.uncertain);
   } finally { await new Promise<void>(resolve => upstream.close(() => resolve())); }
 });
+
+test('Chat Completions image adapter requests one image and saves a data URL response', async () => {
+  const png = await sharp({ create: { width: 5, height: 5, channels: 3, background: '#dd7744' } }).png().toBuffer();
+  let lastUrl = ''; let lastBody: Record<string, unknown> = {};
+  const upstream = createServer(async (req, res) => {
+    lastUrl = req.url!; const chunks = []; for await (const chunk of req) chunks.push(chunk); lastBody = JSON.parse(Buffer.concat(chunks).toString());
+    res.writeHead(200, { 'Content-Type': 'application/json', 'X-Request-ID': 'chat-image-123' });
+    res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: '', images: [{ type: 'image_url', image_url: { url: `data:image/png;base64,${png.toString('base64')}` } }] } }], usage: { total_tokens: 7 } }));
+  }).listen(0, '127.0.0.1');
+  await new Promise<void>(resolve => upstream.once('listening', resolve));
+  const config = loadConfig({ NODE_ENV: 'test', IMAGE_PROVIDER: 'newapi', NEW_API_BASE_URL: `http://127.0.0.1:${(upstream.address() as { port: number }).port}/v1`, NEW_API_KEY: 'test-key' });
+  const provider = new NewApiProvider(config, {} as MediaStore);
+  const task = { id: 'chat-image-task', user_id: 'test-user', model: 'gemini-image', prompt: 'a test image', size: '1024x1024', quality: 'standard', count: 1, mode: 'generate',
+    model_config_json: JSON.stringify({ catalogModelId: 'catalog-id', name: 'Gemini Image', adapter: 'chat-completions-v1', qualityMap: { standard: 'omit', high: 'omit' }, sendSize: true }) } as TaskRow;
+  try {
+    const result = await provider.generate(task);
+    assert.equal(lastUrl, '/v1/chat/completions');
+    assert.deepEqual(lastBody.modalities, ['image', 'text']);
+    assert.deepEqual(lastBody.image_config, { aspect_ratio: '1:1', image_size: '1K' });
+    assert.deepEqual(result.images[0], png); assert.equal(result.requestId, 'chat-image-123'); assert.deepEqual(result.usage, { total_tokens: 7 });
+    await assert.rejects(provider.generate({ ...task, mode: 'edit' }), (error: unknown) => error instanceof ProviderFailure && !error.uncertain);
+  } finally { await new Promise<void>(resolve => upstream.close(() => resolve())); }
+});

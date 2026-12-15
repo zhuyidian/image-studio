@@ -3,6 +3,8 @@ import { z } from 'zod';
 import type { Config } from './config.js';
 import { Store, AppError } from './store.js';
 import type { AdminImageModel, ImageModelInput, PublicImageModel, TaskMode, Quality, ImageSize, ModelTaskSnapshot } from '../shared/types.js';
+import { imageSizes } from '../shared/types.js';
+import { modelOptions } from '../shared/image-options.js';
 
 const price = z.number().int().min(1).max(100000);
 const qualityPrices = z.object({ standard: price, high: price }).strict();
@@ -10,16 +12,23 @@ const qualityValue = z.enum(['omit', 'auto', 'low', 'medium', 'high', 'standard'
 export const imageModelSchema = z.object({
   name: z.string().trim().min(1).max(50), description: z.string().trim().max(200), tag: z.string().trim().max(12),
   sizeNotice: z.string().trim().max(160).default(''),
-  upstreamModel: z.string().trim().min(1).max(150).regex(/^[a-zA-Z0-9_.:/@+-]+$/), adapter: z.literal('images-v1'),
+  upstreamModel: z.string().trim().min(1).max(150).regex(/^[a-zA-Z0-9_.:/@+-]+$/), adapter: z.enum(['images-v1', 'chat-completions-v1']),
   modes: z.array(z.enum(['generate', 'edit', 'inpaint'])).min(1).max(3),
-  sizes: z.array(z.enum(['1024x1024', '1536x1024', '1024x1536'])).min(1).max(3),
+  sizes: z.array(z.enum(imageSizes)).min(1).max(imageSizes.length),
   qualities: z.array(z.enum(['standard', 'high'])).min(1).max(2), maxImages: z.number().int().min(1).max(4),
   prices: z.object({ generate: qualityPrices, edit: qualityPrices, inpaint: qualityPrices }).strict(),
   qualityMap: z.object({ standard: qualityValue, high: qualityValue }).strict(), sendSize: z.boolean(),
   enabled: z.boolean(), verified: z.boolean(), isDefault: z.boolean(), sortOrder: z.number().int().min(0).max(9999),
+  options: z.array(z.object({ mode: z.enum(['generate', 'edit', 'inpaint']), size: z.enum(imageSizes), quality: z.enum(['standard', 'high']), maxImages: z.number().int().min(1).max(4), unitPrice: price, outputSize: z.string().regex(/^\d{1,5}x\d{1,5}$/).optional() }).strict()).min(1).max(100).optional(),
 }).strict().superRefine((m, ctx) => {
   for (const key of ['modes', 'sizes', 'qualities'] as const) if (new Set(m[key]).size !== m[key].length) ctx.addIssue({ code: 'custom', path: [key], message: '选项不能重复' });
   if (m.isDefault && !m.enabled) ctx.addIssue({ code: 'custom', path: ['isDefault'], message: '默认模型必须启用' });
+  if (m.adapter === 'chat-completions-v1' && (m.modes.some(mode => mode !== 'generate') || m.maxImages !== 1)) ctx.addIssue({ code: 'custom', path: ['adapter'], message: 'Chat Completions 图片适配当前仅支持单张文字生图' });
+  if (m.options) {
+    const keys = m.options.map(option => `${option.mode}/${option.size}/${option.quality}`);
+    if (new Set(keys).size !== keys.length) ctx.addIssue({ code: 'custom', path: ['options'], message: '参数组合不能重复' });
+    for (const option of m.options) if (!m.modes.includes(option.mode) || !m.sizes.includes(option.size) || !m.qualities.includes(option.quality) || option.maxImages > m.maxImages) ctx.addIssue({ code: 'custom', path: ['options'], message: '参数组合必须包含在模型能力范围内' });
+  }
 });
 const seedId = '00000000-0000-4000-8000-000000000001';
 export class ImageCatalog {
@@ -56,7 +65,7 @@ export class ImageCatalog {
     const available = this.list().filter(m => forAdminTesting || m.enabled && (this.config.IMAGE_PROVIDER === 'mock' || m.verified));
     const defaultId = (available.find(m => m.isDefault) ?? available[0])?.id;
     return available.map(m => ({ id: m.id, revision: m.revision, name: m.name, description: m.description, tag: m.tag, isDefault: m.id === defaultId,
-      modes: m.modes, sizes: m.sizes, qualities: m.qualities, maxImages: m.maxImages, prices: m.prices, sizeControl: m.sendSize ? 'preset' : 'upstream-default', sizeNotice: m.sizeNotice ?? '' }));
+      modes: m.options ? [...new Set(m.options.map(o=>o.mode))] : m.modes, sizes: m.options ? [...new Set(m.options.map(o=>o.size))] : m.sizes, qualities: m.options ? [...new Set(m.options.map(o=>o.quality))] : m.qualities, maxImages: m.options ? Math.max(...m.options.map(o=>o.maxImages)) : m.maxImages, prices: m.prices, sizeControl: m.sendSize ? 'preset' : 'upstream-default', sizeNotice: m.sizeNotice ?? '', ...(m.options ? { options: m.options } : {}) }));
   }
   save(raw: unknown, actorId: string, id?: string, expectedRevision?: number) {
     const input = imageModelSchema.parse(raw);
@@ -86,8 +95,9 @@ export class ImageCatalog {
     const available = this.publicModels(forAdminTesting);
     const selected = input.modelId ? available.find(m => m.id === input.modelId) : available.find(m => m.isDefault);
     if (!selected) throw new AppError(409, '模型当前不可用，请刷新后选择其他模型', 'MODEL_UNAVAILABLE');
-    if (!selected.modes.includes(input.mode) || !selected.sizes.includes(input.size) || !selected.qualities.includes(input.quality) || input.count > selected.maxImages) throw new AppError(400, '当前模型不支持所选任务或参数，请重新选择', 'MODEL_CAPABILITY_MISMATCH');
-    const unitPrice = selected.prices[input.mode][input.quality];
+    const option = modelOptions(selected).find(option => option.mode === input.mode && option.size === input.size && option.quality === input.quality && input.count <= option.maxImages);
+    if (!option) throw new AppError(400, '当前模型不支持所选任务或参数，请重新选择', 'MODEL_CAPABILITY_MISMATCH');
+    const unitPrice = option.unitPrice;
     if ((input.modelRevision !== undefined && selected.revision !== input.modelRevision) || (input.expectedUnitPrice !== undefined && unitPrice !== input.expectedUnitPrice)) throw new AppError(409, '模型配置或价格已更新，请核对新价格后重新提交', 'MODEL_QUOTE_CHANGED');
     const adminModel = this.get(selected.id);
     const snapshot: ModelTaskSnapshot = { catalogModelId: selected.id, name: selected.name, adapter: adminModel.adapter, qualityMap: adminModel.qualityMap, sendSize: adminModel.sendSize, sizeNotice: adminModel.sizeNotice ?? '' };

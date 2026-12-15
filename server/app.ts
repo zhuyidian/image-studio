@@ -7,6 +7,7 @@ import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { z } from 'zod';
 import type { User } from '../shared/types.js';
+import { imageSizes } from '../shared/types.js';
 import { publicConfig, type Config } from './config.js';
 import { Store, AppError, hash } from './store.js';
 import { ImageCatalog, imageModelSchema } from './catalog.js';
@@ -23,7 +24,7 @@ const loginSchema = z.object({ email: z.email().max(254).transform(v => v.trim()
 const registerSchema = loginSchema.extend({ name: z.string().trim().min(1).max(32), verificationCode: z.string().regex(/^\d{6}$/).optional() });
 const emailSchema = z.object({ email: z.email().max(254).transform(v => v.trim().toLowerCase()) });
 const taskSchema = z.object({ prompt: z.string().trim().min(2).max(4000), mode: z.enum(['generate', 'edit', 'inpaint']),
-  size: z.enum(['1024x1024', '1536x1024', '1024x1536']), quality: z.enum(['standard', 'high']), count: z.number().int().min(1).max(4),
+  size: z.enum(imageSizes), quality: z.enum(['standard', 'high']), count: z.number().int().min(1).max(4),
   referenceId: z.uuid().optional(), maskId: z.uuid().optional(), modelId: z.uuid(),
   expectedUnitPrice: z.number().int().positive().max(100000), modelRevision: z.number().int().positive(),
   adminTest: z.boolean().optional(),

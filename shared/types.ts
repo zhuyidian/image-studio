@@ -1,22 +1,29 @@
 export type TaskStatus = 'queued' | 'running' | 'succeeded' | 'partial' | 'failed' | 'uncertain';
 export type TaskMode = 'generate' | 'edit' | 'inpaint';
-export type ImageSize = '1024x1024' | '1536x1024' | '1024x1536';
+export const imageSizes = ['1024x1024', '1254x1254', '1536x1024', '1024x1536', '2048x2048', '2880x2880', '4096x4096'] as const;
+export type ImageSize = typeof imageSizes[number];
 export type Quality = 'standard' | 'high';
+export type ImageModelAdapter = 'images-v1' | 'chat-completions-v1';
 export type ModelPrices = Record<TaskMode, Record<Quality, number>>;
+export interface ImageModelOption {
+  mode: TaskMode; size: ImageSize; quality: Quality; maxImages: number; unitPrice: number;
+  outputSize?: string;
+}
 export interface PublicImageModel {
   id: string; revision: number; name: string; description: string; tag: string; isDefault: boolean;
   modes: TaskMode[]; sizes: ImageSize[]; qualities: Quality[]; maxImages: number; prices: ModelPrices;
   sizeControl?: 'preset' | 'upstream-default';
   sizeNotice?: string;
+  options?: ImageModelOption[];
 }
 export type UpstreamQuality = 'omit' | 'auto' | 'low' | 'medium' | 'high' | 'standard' | 'hd';
 export interface ImageModelInput extends Omit<PublicImageModel, 'id' | 'revision' | 'sizeControl'> {
-  upstreamModel: string; adapter: 'images-v1'; qualityMap: Record<Quality, UpstreamQuality>;
+  upstreamModel: string; adapter: ImageModelAdapter; qualityMap: Record<Quality, UpstreamQuality>;
   sendSize: boolean; enabled: boolean; verified: boolean; sortOrder: number;
 }
 export interface AdminImageModel extends ImageModelInput { id: string; revision: number; createdAt: string; updatedAt: string }
 export interface ModelTaskSnapshot {
-  catalogModelId: string; name: string; adapter: 'images-v1'; qualityMap: Record<Quality, UpstreamQuality>; sendSize: boolean;
+  catalogModelId: string; name: string; adapter: ImageModelAdapter; qualityMap: Record<Quality, UpstreamQuality>; sendSize: boolean;
   sizeNotice?: string;
 }
 export interface User { id: string; email: string; name: string; role: 'user' | 'admin'; credits: number; frozen: number; status: 'active' | 'disabled'; emailVerified: boolean }

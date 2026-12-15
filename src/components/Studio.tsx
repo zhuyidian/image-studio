@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { ArrowDownToLine, ArrowRight, Check, ChevronDown, Clock3, Expand, ImagePlus, Images, Layers2, LoaderCircle, Paintbrush, Plus, Sparkles, WandSparkles, X, ZoomIn, ZoomOut } from 'lucide-react';
 import type { Asset, ImageSize, PublicConfig, Quality, StorageUsage, Task, TaskMode, User } from '../../shared/types';
+import { imageSizeLabels, modelOptions, selectModelOption } from '../../shared/image-options';
 import { api, post, ApiError } from '../api';
 import { Artwork, inspirations } from './Artwork';
 import { MaskEditor } from './MaskEditor';
@@ -8,8 +9,9 @@ import { Modal } from './Modal';
 import { clampViewTransform, zoomAtPoint, type ViewTransform } from '../lib/viewportTransform';
 import './studio-models.css';
 import { WorksManager } from './WorksManager';
+import { ImageTools } from './ImageTools';
 
-export type StudioPage = 'studio' | 'works' | 'inspiration';
+export type StudioPage = 'studio' | 'works' | 'inspiration' | 'image-tools';
 const statusLabel: Record<Task['status'], string> = { queued: '等待开始', running: '正在创作', succeeded: '创作完成', partial: '部分完成', failed: '生成失败', uncertain: '结果待确认' };
 const activeTask = (t: Task) => ['queued', 'running', 'uncertain'].includes(t.status);
 interface Props { config: PublicConfig; user: User | null; tasks: Task[]; page: StudioPage; resetToken: number; onNavigate: (p: StudioPage) => void; onLogin: () => void; onRefreshConfig: () => Promise<void>; onSubmitted: (task: Task, user: User) => void; toast: (s: string) => void }
@@ -38,10 +40,15 @@ export function Studio({ config, user, tasks, page, resetToken, onNavigate, onLo
   const modelSource = testMode ? config.adminTestModels ?? [] : config.models;
   const models = modelSource.filter(m => m.modes.includes(mode));
   const model = models.find(m => m.id === modelId) ?? models.find(m => m.isDefault) ?? models[0];
-  const actualSize = model?.sizes.includes(size) ? size : model?.sizes[0] ?? size;
-  const actualQuality = model?.qualities.includes(quality) ? quality : model?.qualities[0] ?? quality;
-  const actualCount = Math.min(count, model?.maxImages ?? 1);
-  const unitPrice = model?.prices[mode][actualQuality] ?? 0;
+  const availableOptions = model ? modelOptions(model).filter(option => option.mode === mode) : [];
+  const selection = model ? selectModelOption(model, mode, size, quality) : undefined;
+  const actualSize = selection?.size ?? size;
+  const actualQuality = selection?.quality ?? quality;
+  const availableSizes = [...new Set(availableOptions.map(option => option.size))];
+  const availableQualities = [...new Set(availableOptions.filter(option => option.size === actualSize).map(option => option.quality))];
+  const maxImages = selection?.maxImages ?? 1;
+  const actualCount = Math.min(count, maxImages);
+  const unitPrice = selection?.unitPrice ?? 0;
   const cost = unitPrice * actualCount;
   useEffect(() => {
     if (model && model.id !== modelId) {
@@ -102,6 +109,7 @@ export function Studio({ config, user, tasks, page, resetToken, onNavigate, onLo
     setMask(null); setError(''); setPreview(null); onNavigate('studio'); window.scrollTo({ top: 0, behavior: 'smooth' });
   }
   if (page === 'works') return <><WorksManager user={user} onLogin={onLogin} onReuse={reuse} onView={setPreview} toast={toast} />{preview && <Preview task={preview} onClose={() => setPreview(null)} onReuse={() => reuse(preview)} />}</>;
+  if (page === 'image-tools') return <ImageTools toast={toast} />;
   return <section className="page-content studio-page">
     {page === 'studio' && <>
       <div className="page-heading studio-heading"><div><span className="eyebrow"><span className="tiny-spark">✳</span> A LITTLE IDEA, A NEW POSSIBILITY</span><h1>让每一点灵感，<span>都有画面。</span></h1><p>描述你想象中的画面，剩下的，交给创作。</p></div><div className="heading-note"><span className="note-orbit">✳</span><span>你的想象力<br/>值得被看见</span></div></div>
@@ -112,12 +120,12 @@ export function Studio({ config, user, tasks, page, resetToken, onNavigate, onLo
         <div className="composer-body">
           <div className="studio-model-picker"><label htmlFor="studio-model">创作模型</label><div className="studio-model-select"><select id="studio-model" value={model?.id ?? ''} disabled={busy || !models.length} onChange={e => { setModelId(e.target.value); setError(''); }}>{!models.length && <option value="">当前创作方式暂无可用模型</option>}{models.map(item => <option key={item.id} value={item.id}>{item.name}{item.isDefault ? ' · 推荐' : item.tag ? ` · ${item.tag}` : ''}</option>)}</select><ChevronDown size={14} /></div>{model && <span className="studio-model-price">{unitPrice} 积分 / 张</span>}</div>
           {model ? <div className="studio-model-info"><p>{testMode ? '按后台能力配置测试该模型，实际支持情况以测试结果为准。' : model.description || '选择适合你的创作模型。'}</p><span>{testMode && <b>仅管理员测试</b>}{model.tag && <b>{model.tag}</b>}{model.modes.map(value => <span key={value}>{value === 'generate' ? '文字生图' : value === 'edit' ? '参考图编辑' : '局部重绘'}</span>)}</span></div> : <div className="notice studio-no-model"><span>{testMode ? '暂无支持此操作的模型配置，请在模型管理中添加或调整配置。' : '该创作方式还没有向用户开放的模型。'}</span>{user?.role === 'admin' && !testMode && <button type="button" className="text-button" onClick={() => { setAdminTesting(true); setError(''); void onRefreshConfig().catch(() => undefined); }}>开启管理员测试</button>}</div>}
-          {model?.sizeNotice && <p className="studio-size-notice">{model.sizeNotice}</p>}
+          {model?.sizeNotice && <p className="studio-size-notice">{model.sizeNotice}</p>}{selection?.outputSize && <p className="studio-size-notice">该组合实测交付：{selection.outputSize.replace('x', '×')} px；实际以下载文件为准。</p>}
           <label className="prompt-label" htmlFor="prompt">你想创作什么？<span>细节越具体，画面越接近你的想象</span></label>
           <textarea id="prompt" ref={promptInput} value={prompt} onChange={e => setPrompt(e.target.value)} minLength={2} maxLength={4000} required placeholder={mode === 'generate' ? '例如：午后阳光穿过拱形窗，一张原木桌，一枝橄榄叶。温暖、安静，像一本生活方式杂志的封面…' : '描述你想对图片做的修改，例如：将背景换成温暖的米色摄影棚，保留主体与构图…'} />
           <div className="prompt-foot"><span><WandSparkles size={13} />主体 + 场景 + 风格 + 光线</span><span>{prompt.length} / 4000</span></div>
           {mode !== 'generate' && <div className="reference-section"><input ref={upload} className="visually-hidden" type="file" accept="image/png,image/jpeg,image/webp" onChange={uploadReference} aria-label="上传参考图" />{reference ? <div className="reference-preview"><img src={reference.url} alt="当前参考图片" /><div><strong>参考图片已就绪</strong><span>{reference.width} × {reference.height}</span><button type="button" className="text-button" onClick={() => upload.current?.click()} disabled={uploading}>更换图片</button></div><button type="button" className="icon-button" aria-label="移除参考图片" onClick={() => { setReference(null); setMask(null); }}><X size={16} /></button></div> : <button type="button" className="upload-zone" onClick={() => { if (!user) onLogin(); else upload.current?.click(); }} disabled={uploading}>{uploading ? <LoaderCircle size={22} className="spin" /> : <ImagePlus size={23} />}<span>{uploading ? '正在上传…' : '点击上传一张参考图'}</span><small>PNG、JPEG、WebP · 最大 {storageUsage?.policy.maxUploadMiB ?? 20}MB</small></button>}{mode === 'inpaint' && reference && <button type="button" className={`mask-button ${mask ? 'complete' : ''}`} onClick={() => setShowMask(true)} disabled={!reference.width}>{mask ? <Check size={17} /> : <Paintbrush size={17} />}{mask ? '编辑区域已保存 · 重新涂抹' : '涂抹需要修改的区域'}</button>}</div>}
-          <div className="controls-row"><label className="select-field"><span>画面比例</span><select aria-label="画面比例" value={actualSize} disabled={!model || busy || model.sizeControl === 'upstream-default'} onChange={e => setSize(e.target.value as ImageSize)}>{(model?.sizes ?? []).map(value => <option key={value} value={value}>{model?.sizeControl === 'upstream-default' ? '模型默认' : value === '1024x1024' ? '1:1 方形' : value === '1536x1024' ? '3:2 横向' : '2:3 竖向'}</option>)}</select><ChevronDown size={13} /></label><label className="select-field"><span>创作质量</span><select aria-label="创作质量" value={actualQuality} disabled={!model || busy} onChange={e => setQuality(e.target.value as Quality)}>{(model?.qualities ?? []).map(value => <option key={value} value={value}>{value === 'standard' ? '标准' : '精细'}</option>)}</select><ChevronDown size={13} /></label><div className="count-field"><span>生成数量</span><div>{Array.from({ length: model?.maxImages ?? 1 }, (_, i) => i + 1).map(n => <button type="button" disabled={!model || busy} className={actualCount === n ? 'selected' : ''} aria-label={`生成 ${n} 张`} aria-pressed={actualCount === n} key={n} onClick={() => setCount(n)}>{n}</button>)}</div></div><div className="model-pill"><span className="status-dot" />{model?.name ?? '暂无模型'}</div></div>
+          <div className="controls-row"><label className="select-field"><span>画面比例</span><select aria-label="画面比例" value={actualSize} disabled={!model || busy || model.sizeControl === 'upstream-default'} onChange={e => setSize(e.target.value as ImageSize)}>{availableSizes.map(value => <option key={value} value={value}>{model?.sizeControl === 'upstream-default' ? '模型默认' : imageSizeLabels[value]}</option>)}</select><ChevronDown size={13} /></label><label className="select-field"><span>创作质量</span><select aria-label="创作质量" value={actualQuality} disabled={!model || busy} onChange={e => setQuality(e.target.value as Quality)}>{availableQualities.map(value => <option key={value} value={value}>{value === 'standard' ? '标准' : '精细'}</option>)}</select><ChevronDown size={13} /></label><div className="count-field"><span>生成数量</span><div>{Array.from({ length: maxImages }, (_, i) => i + 1).map(n => <button type="button" disabled={!model || busy} className={actualCount === n ? 'selected' : ''} aria-label={`生成 ${n} 张`} aria-pressed={actualCount === n} key={n} onClick={() => setCount(n)}>{n}</button>)}</div></div><div className="model-pill"><span className="status-dot" />{model?.name ?? '暂无模型'}</div></div>
         </div>
         <div className="composer-footer"><p><ShieldIcon /><span>本次 <strong>{model ? `${cost} 积分` : '—'}</strong><span className="footer-divider">/</span>成功交付后结算</span></p><button className="button primary generate-button" disabled={!model || busy || uploading || (!!user && user.credits < cost)} type="submit">{busy ? <LoaderCircle size={17} className="spin" /> : <Sparkles size={17} />}{busy ? '正在提交…' : !model ? '暂无可用模型' : user && user.credits < cost ? '积分不足' : testMode ? '开始模型测试' : '开始创作'}<ArrowRight size={16} /></button></div>
         {error && <div className="composer-error" role="alert">{error}</div>}
